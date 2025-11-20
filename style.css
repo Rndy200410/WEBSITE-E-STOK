@@ -1,0 +1,99 @@
+:root {
+    --main-bg-color: #f8f9fa; /* Warna latar belakang halaman */
+    --primary-color: #6A0DAD; /* Warna utama (ungu) */
+    --sidebar-width: 15rem;
+}
+
+body {
+    background-color: var(--main-bg-color);
+    overflow-x: hidden;
+    font-family: 'Roboto', sans-serif;
+}
+
+/* 1. Wrapper Utama */
+#wrapper {
+    overflow-x: hidden;
+    /* Mulai dengan sidebar tersembunyi (agar konten penuh) */
+    margin-left: var(--sidebar-width); 
+}
+
+/* 2. Sidebar Styling */
+#sidebar-wrapper {
+    min-height: 100vh;
+    margin-left: calc(var(--sidebar-width) * -1); /* Menarik sidebar keluar layar */
+    transition: margin .25s ease-out;
+    box-shadow: 2px 0 5px rgba(0, 0, 0, 0.05);
+    position: fixed; /* Membuatnya tetap di tempat */
+    z-index: 1030; /* Di atas konten */
+}
+
+/* 3. Content Wrapper */
+#page-content-wrapper {
+    min-width: 100vw; 
+    padding: 0; 
+    transition: margin-left .25s ease-out;
+}
+
+/* KONDISI TOGGLED: Sidebar terlihat, konten bergeser */
+#wrapper.toggled #sidebar-wrapper {
+    margin-left: 0;
+}
+#wrapper.toggled #page-content-wrapper {
+    margin-left: var(--sidebar-width);
+}
+
+/* 4. Desktop Default: Sidebar disembunyikan agar konten penuh, seperti di gambar */
+@media (min-width: 768px) {
+    #wrapper {
+        margin-left: 0; /* Menggunakan lebar penuh */
+    }
+    #sidebar-wrapper {
+        margin-left: calc(var(--sidebar-width) * -1); /* Menyembunyikan sidebar secara default */
+    }
+    #page-content-wrapper {
+        min-width: 100vw;
+    }
+
+    /* Override untuk Toggled di Desktop */
+    #wrapper.toggled #sidebar-wrapper {
+        margin-left: 0;
+    }
+    #wrapper.toggled #page-content-wrapper {
+        margin-left: var(--sidebar-width); /* Konten bergeser saat toggled */
+    }
+}
+
+
+/* Navbar & Header */
+.navbar {
+    padding-top: 1rem !important;
+    padding-bottom: 1rem !important;
+    background-color: white !important;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
+}
+
+/* General Styling */
+.primary-text, .text-primary {
+    color: var(--primary-color) !important;
+}
+.bg-white {
+    border-radius: 8px !important;
+}
+.kpi-cards .p-3 {
+    border-radius: 10px;
+}
+
+/* Tab Pills Styling (Sesuai Desain Gambar) */
+.nav-pills .nav-link {
+    color: #444; 
+    background-color: #F0F0F0;
+    border-radius: 8px;
+    margin-right: 10px; 
+    padding: 0.5rem 1rem;
+    font-weight: 500;
+}
+.nav-pills .nav-link.active, .nav-pills .show > .nav-link {
+    color: #fff;
+    background-color: var(--primary-color);
+    border-radius: 8px;
+}

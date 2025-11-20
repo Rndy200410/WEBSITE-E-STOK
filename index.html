@@ -1,0 +1,839 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>E-STOK: Sistem Manajemen & Prediksi Stok Barang</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+
+    <script>
+        // Tailwind Configuration for Inter Font and Custom Colors
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        'primary-blue': '#4c51bf', // Custom primary color
+                        'secondary-text': '#5a67d8',
+                        'danger-red': '#e53e3e',
+                        'success-green': '#38a169',
+                        'warning-orange': '#dd6b20',
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'sans-serif'],
+                    },
+                }
+            }
+        }
+    </script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap');
+        body { font-family: 'Inter', sans-serif; }
+        .primary-text { color: #4c51bf; } /* Matches primary-blue in Tailwind config */
+        /* Custom scrollbar for sidebar on desktop */
+        #sidebar-wrapper {
+            transition: margin 0.3s ease;
+            min-height: 100vh;
+            margin-left: -17rem;
+            z-index: 1000;
+        }
+        #sidebar-wrapper.active { margin-left: 0; }
+        #page-content-wrapper {
+            min-width: 100vw;
+            transition: margin-left 0.3s ease;
+        }
+        #wrapper.toggled #page-content-wrapper { margin-left: -17rem; }
+        #wrapper.toggled #sidebar-wrapper { margin-left: 0; }
+        @media (min-width: 768px) {
+            #sidebar-wrapper { margin-left: 0; }
+            #page-content-wrapper { min-width: 0; width: 100%; }
+            #wrapper.toggled #sidebar-wrapper { margin-left: -17rem; }
+            #wrapper.toggled #page-content-wrapper { margin-left: 0; }
+        }
+    </style>
+</head>
+<body class="bg-gray-100 min-h-screen">
+
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { 
+            getAuth, signInAnonymously, signInWithCustomToken, 
+            onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword, 
+            signOut 
+        } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, setDoc, collection, query, where, getDocs, onSnapshot, getDoc, updateDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        
+        // Use global variables provided by the environment
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {};
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        let app;
+        let db;
+        let auth;
+        let userId = null;
+
+        // Utility to check environment variables and initialize Firebase
+        const initFirebase = async () => {
+            try {
+                if (Object.keys(firebaseConfig).length === 0) {
+                    console.error("Firebase config is missing. Using mock data only.");
+                    window.isAuthReady = true;
+                    window.appState = 'login'; // Go to login if firebase is not configured
+                    document.getElementById('loading-spinner').classList.add('hidden');
+                    updateView();
+                    return;
+                }
+
+                app = initializeApp(firebaseConfig);
+                db = getFirestore(app);
+                auth = getAuth(app);
+                window.db = db; // Expose for global use
+                window.auth = auth; // Expose for global use
+
+                // Set Firestore logging for debugging
+                setLogLevel('Debug');
+
+                onAuthStateChanged(auth, async (user) => {
+                    if (user) {
+                        userId = user.uid;
+                        window.userId = userId;
+                        console.log("User authenticated:", userId);
+                        window.appState = 'dashboard';
+                        // Load initial dashboard data (mock data for now, but real in a full app)
+                        updateView();
+                        
+                    } else {
+                        userId = null;
+                        window.appState = 'login';
+                        updateView();
+                        // Attempt to sign in with custom token or anonymously
+                        try {
+                            if (initialAuthToken) {
+                                await signInWithCustomToken(auth, initialAuthToken);
+                            } else {
+                                await signInAnonymously(auth);
+                            }
+                        } catch(error) {
+                            console.error("Error signing in:", error);
+                        }
+                    }
+                    window.isAuthReady = true;
+                    document.getElementById('loading-spinner').classList.add('hidden');
+                });
+
+            } catch (error) {
+                console.error("Failed to initialize Firebase:", error);
+                window.appState = 'login';
+                document.getElementById('loading-spinner').classList.add('hidden');
+                updateView();
+            }
+        };
+
+        // Expose functions globally for access from HTML/script tags
+        window.initFirebase = initFirebase;
+        window.createUserWithEmailAndPassword = createUserWithEmailAndPassword;
+        window.signInWithEmailAndPassword = signInWithEmailAndPassword;
+        window.signOut = signOut;
+
+    </script>
+    <script>
+        // --- GLOBAL APP STATE & UTILITIES ---
+        let appState = 'loading'; // loading | login | register | dashboard
+
+        // Map sidebar items to content panes
+        const tabMap = {
+            'dashboard': 'dashboard-content',
+            'data-stok': 'data-stok-content',
+            'prediksi-sma': 'prediksi-sma-content',
+        };
+
+        // Mock Data (Diperbarui untuk mengakomodasi Stok Awal dan Terjual)
+        const inventoryData = [
+            // Stok Aman
+            { id: '1', nama: 'Laptop Lenovo A1', kategori: 'Elektronik', stokSaatIni: 25, stokAwal: 30, terjual: 5, minStok: 10, consumption: [5, 4, 6, 7, 5, 8] },
+            // Stok Menipis
+            { id: '2', nama: 'Printer HP M200', kategori: 'Perangkat Keras', stokSaatIni: 4, stokAwal: 10, terjual: 6, minStok: 5, consumption: [10, 8, 12, 11, 6, 9] },
+            // Stok Habis (HABIS)
+            { id: '3', nama: 'Mouse Wireless A4', kategori: 'Aksesoris', stokSaatIni: 0, stokAwal: 20, terjual: 20, minStok: 5, consumption: [15, 18, 20, 19, 22, 21] }, 
+            // Stok Kritis
+            { id: '4', nama: 'Kertas A4 Sinar', kategori: 'Alat Tulis', stokSaatIni: 80, stokAwal: 200, terjual: 120, minStok: 100, consumption: [150, 160, 170, 155, 165, 175] },
+        ];
+        
+        // Fungsi Status yang Diperbarui
+        const getStatus = (stok, minStok) => {
+            if (stok <= 0) return { text: 'HABIS', class: 'bg-red-700 text-white font-bold' };
+            if (stok <= minStok * 0.5) return { text: 'Kritis', class: 'bg-red-500/10 text-red-700' };
+            if (stok <= minStok) return { text: 'Menipis', class: 'bg-warning-orange/10 text-warning-orange' };
+            return { text: 'Aman', class: 'bg-success-green/10 text-success-green' };
+        };
+
+        // --- AUTH/VIEW MANAGEMENT ---
+
+        const updateView = () => {
+            const dashboard = document.getElementById('dashboard-container');
+            const authView = document.getElementById('auth-view');
+            
+            // Hide all views first
+            dashboard.classList.add('hidden');
+            authView.classList.add('hidden');
+            document.getElementById('loading-spinner').classList.add('hidden');
+            
+            // Show the appropriate view
+            if (window.appState === 'dashboard') {
+                dashboard.classList.remove('hidden');
+                // Ensure dashboard data is rendered when switching to it
+                renderDashboard();
+            } else if (window.appState === 'login' || window.appState === 'register') {
+                authView.classList.remove('hidden');
+                document.getElementById('login-form').classList.toggle('hidden', window.appState !== 'login');
+                document.getElementById('register-form').classList.toggle('hidden', window.appState !== 'register');
+            } else {
+                 document.getElementById('loading-spinner').classList.remove('hidden');
+            }
+        };
+
+        const switchAuthState = (state) => {
+            if (state === 'login' || state === 'register') {
+                window.appState = state;
+                updateView();
+            }
+        };
+
+        const handleAuthAction = async (isRegister) => {
+            const form = isRegister ? document.getElementById('register-form') : document.getElementById('login-form');
+            const email = form.querySelector('input[name="email"]').value;
+            const password = form.querySelector('input[name="password"]').value;
+            const statusMessage = isRegister ? 
+                document.getElementById('register-status') : 
+                document.getElementById('login-status');
+
+            statusMessage.textContent = 'Memproses...';
+            statusMessage.classList.remove('text-red-600', 'text-green-600');
+            statusMessage.classList.add('text-primary-blue');
+
+            if (!email || !password) {
+                statusMessage.textContent = 'Email dan password harus diisi.';
+                statusMessage.classList.remove('text-primary-blue');
+                statusMessage.classList.add('text-red-600');
+                return;
+            }
+
+            try {
+                if (window.auth) {
+                    if (isRegister) {
+                        await createUserWithEmailAndPassword(window.auth, email, password);
+                        statusMessage.textContent = 'Registrasi berhasil! Mengarahkan ke Dashboard...';
+                        statusMessage.classList.remove('text-primary-blue');
+                        statusMessage.classList.add('text-green-600');
+                    } else {
+                        await signInWithEmailAndPassword(window.auth, email, password);
+                        statusMessage.textContent = 'Login berhasil! Mengarahkan ke Dashboard...';
+                        statusMessage.classList.remove('text-primary-blue');
+                        statusMessage.classList.add('text-green-600');
+                    }
+                    // Auth state change listener handles the rest
+                } else {
+                    // Mock success if Firebase is not configured
+                    setTimeout(() => {
+                        window.appState = 'dashboard';
+                        updateView();
+                    }, 1000);
+                }
+
+            } catch (error) {
+                console.error("Auth Error:", error);
+                statusMessage.textContent = `Gagal: ${error.message}`;
+                statusMessage.classList.remove('text-primary-blue');
+                statusMessage.classList.add('text-red-600');
+            }
+        };
+
+        const logout = () => {
+            if (window.auth) {
+                signOut(window.auth).then(() => {
+                    console.log("User signed out.");
+                    window.appState = 'login';
+                    updateView();
+                }).catch((error) => {
+                    console.error("Error signing out:", error);
+                });
+            } else {
+                // Mock logout
+                window.appState = 'login';
+                updateView();
+            }
+        };
+
+        // --- DASHBOARD UI LOGIC ---
+
+        const toggleSidebar = () => {
+            document.getElementById('wrapper').classList.toggle('toggled');
+            document.getElementById('sidebar-wrapper').classList.toggle('active');
+        };
+
+        const switchTab = (event) => {
+            event.preventDefault();
+            const targetTab = event.currentTarget.getAttribute('data-tab');
+
+            // 1. Update Sidebar Active State
+            document.querySelectorAll('#sidebar-wrapper a').forEach(el => el.classList.remove('bg-gray-200', 'font-bold'));
+            event.currentTarget.classList.add('bg-gray-200', 'font-bold');
+            
+            // 2. Simulate Tab Content Activation 
+            const targetContentId = tabMap[targetTab] + '-pane';
+            const targetPillId = 'pills-' + tabMap[targetTab].replace('-content', '') + '-tab';
+
+            document.querySelectorAll('.tab-pane').forEach(el => el.classList.add('hidden'));
+            document.getElementById(targetContentId).classList.remove('hidden');
+
+            document.querySelectorAll('.tab-link').forEach(el => el.classList.remove('bg-primary-blue', 'text-white'));
+            document.getElementById(targetPillId).classList.add('bg-primary-blue', 'text-white');
+
+             // Ensure KPI cards are visible on dashboard
+            document.getElementById('kpi-cards').classList.toggle('hidden', targetTab !== 'dashboard');
+
+            if (targetTab === 'prediksi-sma') {
+                populatePredictionSelect();
+                document.getElementById('calculation-details').innerHTML = `<p class="text-gray-500">Pilih barang dan periode lalu klik Hitung untuk melihat detail perhitungan.</p>`;
+                document.getElementById('prediksi-kebutuhan').textContent = '0 unit';
+            }
+        };
+
+        const renderStokTable = () => {
+            const tableBody = document.getElementById('stok-table-body');
+            if (!tableBody) return;
+            tableBody.innerHTML = '';
+
+            inventoryData.forEach((item, index) => {
+                const status = getStatus(item.stokSaatIni, item.minStok);
+                const row = `
+                    <tr class="hover:bg-gray-50">
+                        <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">${index + 1}</td>
+                        <td class="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900">${item.nama}</td>
+                        <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">${item.kategori}</td>
+                        <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-900">${item.stokAwal} unit</td>
+                        <td class="px-6 py-4 whitespace-nowrap text-sm text-red-600">${item.terjual} unit</td>
+                        <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-900 font-semibold">${item.stokSaatIni} unit</td>
+                        <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">${item.minStok} unit</td>
+                        <td class="px-6 py-4 whitespace-nowrap">
+                            <span class="px-2 inline-flex text-xs leading-5 font-semibold rounded-full ${status.class}">
+                                ${status.text}
+                            </span>
+                        </td>
+                        <td class="px-6 py-4 whitespace-nowrap text-sm font-medium">
+                            <button class="text-indigo-600 hover:text-indigo-900 mr-2" onclick="showEditModal('${item.id}', '${item.nama}')"><i class="fas fa-edit"></i> Edit</button>
+                            <button class="text-red-600 hover:text-red-900" onclick="showDeleteModal('${item.id}', '${item.nama}')"><i class="fas fa-trash"></i> Hapus</button>
+                        </td>
+                    </tr>
+                `;
+                tableBody.innerHTML += row;
+            });
+            updateKPIs();
+        };
+
+        const updateKPIs = () => {
+            const totalBarang = inventoryData.length;
+            const totalUnitSaatIni = inventoryData.reduce((sum, item) => sum + item.stokSaatIni, 0);
+            const totalTerjual = inventoryData.reduce((sum, item) => sum + item.terjual, 0);
+            const barangHabis = inventoryData.filter(item => item.stokSaatIni <= 0).length;
+
+            document.getElementById('kpi-total-barang').textContent = totalBarang + ' Item';
+            document.getElementById('kpi-total-unit').textContent = totalUnitSaatIni + ' Unit';
+            document.getElementById('kpi-total-terjual').textContent = totalTerjual + ' Unit';
+            document.getElementById('kpi-barang-habis').textContent = barangHabis + ' Item';
+            // Akurasi is static mock data
+        };
+
+        // --- CHART & SMA LOGIC ---
+        let smaChartInstance;
+
+        const getOverallConsumptionData = () => {
+            // Aggregate consumption across all items (assuming all have 6 months of data)
+            const numMonths = 6;
+            const overall = Array(numMonths).fill(0);
+            inventoryData.forEach(item => {
+                item.consumption.slice(0, numMonths).forEach((val, i) => {
+                    overall[i] += val;
+                });
+            });
+            return overall;
+        };
+
+        const calculateSMAValue = (data, period) => {
+            if (data.length < period) return null;
+            const lastData = data.slice(-period);
+            const sum = lastData.reduce((a, b) => a + b, 0);
+            return Math.round(sum / period);
+        };
+
+        const drawSMAChart = () => {
+            const ctx = document.getElementById('smaChart');
+            if (!ctx) return;
+
+            if (smaChartInstance) {
+                smaChartInstance.destroy();
+            }
+            
+            const overallConsumption = getOverallConsumptionData();
+            const period = 3;
+            
+            // Calculate SMA line (3-period SMA)
+            const smaLine = Array(overallConsumption.length).fill(null);
+            for (let i = period; i < overallConsumption.length; i++) {
+                smaLine[i] = calculateSMAValue(overallConsumption.slice(0, i), period);
+            }
+            // Predict next month's demand (using the last 3 data points)
+            const nextPrediction = calculateSMAValue(overallConsumption, period);
+            smaLine.push(nextPrediction);
+            
+            // Labels (6 past months + 1 prediction month)
+            const monthNames = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul"]; // Example months
+            const labels = monthNames.slice(0, overallConsumption.length + 1);
+
+            smaChartInstance = new Chart(ctx, {
+                type: 'line',
+                data: {
+                    labels: labels,
+                    datasets: [
+                        {
+                            label: 'Permintaan Aktual (Total Unit)',
+                            data: overallConsumption.concat([null]), // Null for the prediction point
+                            borderColor: '#4c51bf',
+                            backgroundColor: 'rgba(76, 81, 191, 0.1)',
+                            fill: false,
+                            tension: 0.4
+                        },
+                        {
+                            label: `SMA-${period} (Prediksi)`,
+                            data: smaLine,
+                            borderColor: '#38a169',
+                            backgroundColor: 'rgba(56, 161, 105, 0.2)',
+                            borderDash: [5, 5],
+                            tension: 0.4,
+                            pointRadius: (context) => context.dataIndex === smaLine.length - 1 ? 8 : 3, // Larger point for prediction
+                            pointBackgroundColor: (context) => context.dataIndex === smaLine.length - 1 ? '#e53e3e' : '#38a169', // Red point for prediction
+                        }
+                    ]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    scales: {
+                        y: {
+                            beginAtZero: true,
+                            title: { display: true, text: 'Kebutuhan (Unit)' }
+                        },
+                        x: {
+                            grid: { display: false }
+                        }
+                    },
+                    plugins: {
+                        tooltip: { mode: 'index', intersect: false },
+                        legend: { position: 'top' }
+                    }
+                }
+            });
+        };
+
+        const populatePredictionSelect = () => {
+            // ID select diubah dari 'select-obat-prediksi' menjadi 'select-barang-prediksi'
+            const select = document.getElementById('select-barang-prediksi');
+            select.innerHTML = '';
+            inventoryData.forEach(item => {
+                const option = document.createElement('option');
+                option.value = item.id;
+                option.textContent = item.nama;
+                select.appendChild(option);
+            });
+        };
+
+        const calculateSMA = () => {
+            // ID select diubah dari 'select-obat-prediksi' menjadi 'select-barang-prediksi'
+            const barangId = document.getElementById('select-barang-prediksi').value;
+            const period = parseInt(document.getElementById('select-periode-sma').value);
+            const item = inventoryData.find(i => i.id === barangId);
+
+            if (!item) return;
+
+            const consumption = item.consumption;
+            const detailsDiv = document.getElementById('calculation-details');
+            
+            if (consumption.length < period) {
+                detailsDiv.innerHTML = `<p class="text-red-600">Data konsumsi minimal ${period} bulan tidak terpenuhi.</p>`;
+                document.getElementById('prediksi-kebutuhan').textContent = '0 unit';
+                return;
+            }
+
+            // Calculate SMA line and next prediction
+            let calculationTable = `
+                <h4 class="text-md font-semibold mb-2 mt-4">Data Konsumsi ${item.nama} (${consumption.length} bulan)</h4>
+                <div class="overflow-x-auto">
+                    <table class="min-w-full divide-y divide-gray-200">
+                        <thead class="bg-gray-50">
+                            <tr>
+                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Bulan ke-</th>
+                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Permintaan (A)</th>
+                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">SMA-${period} (F)</th>
+                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Error |A-F|</th>
+                            </tr>
+                        </thead>
+                        <tbody class="bg-white divide-y divide-gray-200">
+            `;
+
+            let sumError = 0;
+            let countError = 0;
+
+            // Display historical data and SMA
+            for (let i = 0; i < consumption.length; i++) {
+                const actual = consumption[i];
+                let sma = null;
+                let error = null;
+
+                if (i >= period - 1) {
+                    const dataSlice = consumption.slice(i - period + 1, i + 1);
+                    sma = calculateSMAValue(dataSlice, period);
+                    if (sma !== null && i < consumption.length - 1) {
+                        const nextActual = consumption[i + 1];
+                        error = Math.abs(nextActual - sma);
+                        sumError += error;
+                        countError++;
+                    }
+                }
+                
+                calculationTable += `
+                    <tr>
+                        <td class="px-6 py-4 whitespace-nowrap">${i + 1}</td>
+                        <td class="px-6 py-4 whitespace-nowrap">${actual} unit</td>
+                        <td class="px-6 py-4 whitespace-nowrap ${i >= period - 1 ? 'font-semibold text-primary-blue' : 'text-gray-400'}">${sma === null ? '-' : sma + ' unit'}</td>
+                        <td class="px-6 py-4 whitespace-nowrap">${error === null ? '-' : error}</td>
+                    </tr>
+                `;
+            }
+            calculationTable += '</tbody></table></div>';
+            
+            // Calculate next month prediction
+            const nextPrediction = calculateSMAValue(consumption, period);
+
+            // Calculate MAD (Mean Absolute Deviation)
+            const mad = countError > 0 ? (sumError / countError).toFixed(2) : 'N/A';
+            
+            // Final Prediction Row
+            calculationTable += `
+                <div class="mt-4 p-4 border rounded-lg bg-indigo-50">
+                    <p class="font-bold">Bulan Berikutnya (Prediksi F):</p>
+                    <p>F${consumption.length + 1} = (Permintaan ${period} bulan terakhir) / ${period} = (${consumption.slice(-period).join(' + ')}) / ${period}</p>
+                    <p class="font-bold text-lg text-primary-blue mt-2">Prediksi Kebutuhan Bulan Depan: ${nextPrediction} unit</p>
+                    <p class="text-sm text-gray-600 mt-2">MAD (Akurasi Historis): ${mad}</p>
+                </div>
+            `;
+
+            detailsDiv.innerHTML = calculationTable;
+            document.getElementById('prediksi-kebutuhan').textContent = `${nextPrediction} unit`;
+            document.getElementById('prediksi-periode').textContent = `${period} Bulan`;
+            document.getElementById('formula-text').textContent = `F(t) = (A(t-1) + A(t-2) + ... + A(t-n)) / n`;
+        };
+
+        // --- CUSTOM MODAL ---
+        const showCustomModal = (title, message, callback) => {
+            const modal = document.getElementById('custom-modal');
+            document.getElementById('modal-title').textContent = title;
+            document.getElementById('modal-body').textContent = message;
+            
+            const confirmButton = document.getElementById('modal-confirm-btn');
+            confirmButton.onclick = () => {
+                modal.classList.add('hidden');
+                if (callback) callback();
+            };
+            
+            const closeButton = document.getElementById('modal-close-btn');
+            closeButton.onclick = () => modal.classList.add('hidden');
+            
+            modal.classList.remove('hidden');
+        };
+
+        // Modal diubah dari 'Obat' menjadi 'Barang'
+        const showAddDrugModal = () => {
+            showCustomModal(
+                'Tambah Barang Baru',
+                'Fitur ini akan membuka formulir penambahan barang. Untuk demo ini, simpan/tutup untuk melanjutkan.',
+                () => console.log('Simulasi: Barang Ditambahkan')
+            );
+        };
+
+        const showEditModal = (id, name) => {
+             showCustomModal(
+                'Edit Data Stok',
+                `Anda ingin mengedit data untuk barang: ${name} (ID: ${id}).`,
+                () => console.log(`Simulasi: Edit ${id}`)
+            );
+        }
+
+        const showDeleteModal = (id, name) => {
+             showCustomModal(
+                'Konfirmasi Hapus Data',
+                `Apakah Anda yakin ingin menghapus data barang: ${name}?`,
+                () => {
+                    // Actual delete logic here
+                    console.log(`Simulasi: Delete ${id}`);
+                    // Re-render the table after successful deletion
+                    // renderStokTable();
+                }
+            );
+        }
+
+        // --- INITIALIZATION ---
+        const renderDashboard = () => {
+            renderStokTable();
+            drawSMAChart();
+            document.querySelectorAll('#sidebar-wrapper a.list-group-item-action').forEach(link => {
+                link.removeEventListener('click', switchTab);
+                link.addEventListener('click', switchTab);
+            });
+            document.getElementById('menu-toggle').addEventListener('click', toggleSidebar);
+        };
+        
+        window.onload = () => {
+            // Initialize Firebase and manage view state
+            window.initFirebase();
+        };
+
+    </script>
+
+
+    <div id="loading-spinner" class="fixed inset-0 bg-gray-50 flex items-center justify-center z-[2000]">
+        <div class="animate-spin rounded-full h-16 w-16 border-t-2 border-b-2 border-primary-blue"></div>
+        <p class="text-primary-blue ml-4 text-lg">Memuat Aplikasi...</p>
+    </div>
+
+    <div id="auth-view" class="hidden min-h-screen flex items-center justify-center bg-gray-50 py-12 px-4 sm:px-6 lg:px-8">
+        <div class="max-w-md w-full space-y-8 p-10 bg-white shadow-2xl rounded-xl">
+            <div class="text-center">
+                <h2 class="mt-6 text-3xl font-extrabold text-primary-blue">E-STOK</h2>
+                <p class="mt-2 text-sm text-gray-600">Sistem Manajemen & Prediksi Stok Barang</p>
+            </div>
+
+            <form class="space-y-6" id="login-form" onsubmit="event.preventDefault(); handleAuthAction(false);">
+                <div class="rounded-md shadow-sm -space-y-px">
+                    <div>
+                        <label for="login-email" class="sr-only">Alamat Email</label>
+                        <input id="login-email" name="email" type="email" required class="appearance-none rounded-t-md relative block w-full px-3 py-2 border border-gray-300 placeholder-gray-500 text-gray-900 focus:outline-none focus:ring-primary-blue focus:border-primary-blue sm:text-sm" placeholder="Alamat Email" value="admin@example.com">
+                    </div>
+                    <div>
+                        <label for="login-password" class="sr-only">Password</label>
+                        <input id="login-password" name="password" type="password" required class="appearance-none rounded-b-md relative block w-full px-3 py-2 border border-gray-300 placeholder-gray-500 text-gray-900 focus:outline-none focus:ring-primary-blue focus:border-primary-blue sm:text-sm" placeholder="Password" value="password">
+                    </div>
+                </div>
+
+                <div id="login-status" class="text-center text-sm font-medium"></div>
+
+                <div>
+                    <button type="submit" class="group relative w-full flex justify-center py-2 px-4 border border-transparent text-sm font-medium rounded-md text-white bg-primary-blue hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary-blue transition duration-150 ease-in-out">
+                        <i class="fas fa-sign-in-alt mr-2"></i> Masuk ke Dashboard
+                    </button>
+                </div>
+                
+                <div class="text-center text-sm">
+                    Belum punya akun? <a href="#" onclick="switchAuthState('register')" class="font-medium text-primary-blue hover:text-indigo-500">Daftar Sekarang</a>
+                </div>
+            </form>
+            
+            <form class="space-y-6 hidden" id="register-form" onsubmit="event.preventDefault(); handleAuthAction(true);">
+                <div class="rounded-md shadow-sm -space-y-px">
+                    <div>
+                        <label for="register-name" class="sr-only">Nama Lengkap</label>
+                        <input id="register-name" name="name" type="text" required class="appearance-none rounded-t-md relative block w-full px-3 py-2 border border-gray-300 placeholder-gray-500 text-gray-900 focus:outline-none focus:ring-primary-blue focus:border-primary-blue sm:text-sm" placeholder="Nama Lengkap">
+                    </div>
+                    <div>
+                        <label for="register-email" class="sr-only">Alamat Email</label>
+                        <input id="register-email" name="email" type="email" required class="appearance-none relative block w-full px-3 py-2 border border-gray-300 placeholder-gray-500 text-gray-900 focus:outline-none focus:ring-primary-blue focus:border-primary-blue sm:text-sm" placeholder="Alamat Email">
+                    </div>
+                    <div>
+                        <label for="register-password" class="sr-only">Password</label>
+                        <input id="register-password" name="password" type="password" required class="appearance-none relative block w-full px-3 py-2 border border-gray-300 placeholder-gray-500 text-gray-900 focus:outline-none focus:ring-primary-blue focus:border-primary-blue sm:text-sm" placeholder="Password (min. 6 karakter)">
+                    </div>
+                    <div>
+                        <label for="register-confirm-password" class="sr-only">Konfirmasi Password</label>
+                        <input id="register-confirm-password" name="confirm-password" type="password" required class="appearance-none rounded-b-md relative block w-full px-3 py-2 border border-gray-300 placeholder-gray-500 text-gray-900 focus:outline-none focus:ring-primary-blue focus:border-primary-blue sm:text-sm" placeholder="Konfirmasi Password">
+                    </div>
+                </div>
+
+                <div id="register-status" class="text-center text-sm font-medium"></div>
+
+                <div>
+                    <button type="submit" class="group relative w-full flex justify-center py-2 px-4 border border-transparent text-sm font-medium rounded-md text-white bg-success-green hover:bg-green-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-success-green transition duration-150 ease-in-out">
+                        <i class="fas fa-user-plus mr-2"></i> Daftarkan Akun
+                    </button>
+                </div>
+                
+                <div class="text-center text-sm">
+                    Sudah punya akun? <a href="#" onclick="switchAuthState('login')" class="font-medium text-primary-blue hover:text-indigo-500">Masuk</a>
+                </div>
+            </form>
+        </div>
+    </div>
+
+
+    <div id="dashboard-container" class="hidden">
+        <div class="flex" id="wrapper">
+            <div class="bg-white border-r border-gray-200 lg:w-72 shadow-xl fixed lg:static inset-y-0 w-64 -ml-64 lg:ml-0" id="sidebar-wrapper">
+                <div class="sidebar-heading text-center py-6 primary-text text-xl font-bold uppercase border-b border-gray-200">E-STOK</div>
+                <div class="list-group list-group-flush my-3 px-4">
+                    <a href="#" class="list-group-item list-group-item-action bg-gray-200 font-bold px-3 py-3 rounded-lg flex items-center text-primary-blue hover:bg-gray-200 transition duration-150" data-tab="dashboard">
+                        <i class="fas fa-tachometer-alt mr-3"></i> Dashboard
+                    </a>
+                    <a href="#" class="list-group-item list-group-item-action bg-transparent px-3 py-3 rounded-lg flex items-center text-gray-700 hover:bg-gray-200 transition duration-150 mt-1" data-tab="data-stok">
+                        <i class="fas fa-box mr-3"></i> Data Stok
+                    </a>
+                    <a href="#" class="list-group-item list-group-item-action bg-transparent px-3 py-3 rounded-lg flex items-center text-gray-700 hover:bg-gray-200 transition duration-150 mt-1" data-tab="prediksi-sma">
+                        <i class="fas fa-chart-line mr-3"></i> Prediksi SMA
+                    </a>
+                    <a href="#" class="list-group-item list-group-item-action bg-transparent text-danger-red px-3 py-3 rounded-lg flex items-center hover:bg-red-50 transition duration-150 mt-6" onclick="logout()">
+                        <i class="fas fa-power-off mr-3"></i> Logout
+                    </a>
+                </div>
+            </div>
+            <div id="page-content-wrapper" class="flex-grow p-4 lg:p-8">
+                <nav class="bg-white shadow-md rounded-xl p-4 flex justify-between items-center mb-6">
+                    <button class="text-gray-600 lg:hidden focus:outline-none" id="menu-toggle"><i class="fas fa-bars text-xl"></i></button>
+                    <div class="flex items-center ml-auto">
+                        <span class="mr-4 text-success-green text-sm font-semibold hidden sm:inline-flex items-center"><i class="fas fa-leaf mr-1"></i> Sistem Aktif</span>
+                        <span class="mr-4 text-gray-700 text-sm hidden sm:inline-flex items-center"><i class="fas fa-user-circle mr-1"></i> Admin</span>
+                        <a href="#" class="text-gray-500 hover:text-primary-blue"><i class="fas fa-bell text-lg"></i></a>
+                    </div>
+                </nav>
+                <div class="container-fluid">
+                    
+                    <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-6" id="kpi-cards">
+                        
+                        <div class="p-5 bg-white shadow-lg flex justify-between items-center rounded-xl transition duration-300 hover:shadow-xl hover:scale-[1.01] transform">
+                            <div><h3 class="text-3xl font-bold primary-text" id="kpi-total-barang">4 Item</h3><p class="text-sm text-gray-500 mt-1">Jenis Barang</p></div>
+                            <div class="p-3 bg-primary-blue/10 rounded-full"><i class="fas fa-boxes text-2xl primary-text"></i></div>
+                        </div>
+                        
+                        <div class="p-5 bg-white shadow-lg flex justify-between items-center rounded-xl transition duration-300 hover:shadow-xl hover:scale-[1.01] transform border-l-4 border-success-green">
+                            <div><h3 class="text-3xl font-bold text-success-green" id="kpi-total-unit">309 Unit</h3><p class="text-sm text-gray-500 mt-1">Stok Total Tersisa</p></div>
+                            <div class="p-3 bg-success-green/10 rounded-full"><i class="fas fa-cubes text-2xl text-success-green"></i></div>
+                        </div>
+                        
+                        <div class="p-5 bg-white shadow-lg flex justify-between items-center rounded-xl transition duration-300 hover:shadow-xl hover:scale-[1.01] transform border-l-4 border-warning-orange">
+                            <div><h3 class="text-3xl font-bold text-warning-orange" id="kpi-total-terjual">151 Unit</h3><p class="text-sm text-gray-500 mt-1">Total Terjual (Periode Ini)</p></div>
+                            <div class="p-3 bg-warning-orange/10 rounded-full"><i class="fas fa-receipt text-2xl text-warning-orange"></i></div>
+                        </div>
+                        
+                        <div class="p-5 bg-white shadow-lg flex justify-between items-center rounded-xl transition duration-300 hover:shadow-xl hover:scale-[1.01] transform border-l-4 border-danger-red">
+                            <div><h3 class="text-3xl font-bold text-danger-red" id="kpi-barang-habis">1 Item</h3><p class="text-sm text-gray-500 mt-1">Stok Habis (0 Unit)</p></div>
+                            <div class="p-3 bg-danger-red/10 rounded-full"><i class="fas fa-exclamation-circle text-2xl text-danger-red"></i></div>
+                        </div>
+                    </div>
+                    <div class="bg-white shadow-lg rounded-xl p-6">
+                        <div class="border-b border-gray-200 mb-4">
+                            <nav class="flex space-x-4">
+                                <a class="tab-link py-2 px-4 rounded-t-lg text-sm font-medium bg-primary-blue text-white cursor-pointer" data-tab-content="dashboard-content" id="pills-dashboard-tab">Dashboard</a>
+                                <a class="tab-link py-2 px-4 rounded-t-lg text-sm font-medium text-gray-600 hover:bg-gray-100 cursor-pointer" data-tab-content="prediksi-sma-content" id="pills-prediksi-sma-tab">Prediksi SMA</a>
+                                <a class="tab-link py-2 px-4 rounded-t-lg text-sm font-medium text-gray-600 hover:bg-gray-100 cursor-pointer" data-tab-content="data-stok-content" id="pills-data-stok-tab">Data Stok</a>
+                            </nav>
+                        </div>
+
+                        <div class="tab-content" id="pills-tabContent">
+                            
+                            <div class="tab-pane" id="dashboard-content-pane">
+                                <h3 class="text-xl font-semibold mb-3 text-gray-800">Grafik Prediksi Kebutuhan Stok</h3>
+                                <div class="p-4 border border-gray-200 rounded-lg bg-gray-50">
+                                    <p class="text-gray-500 text-sm mb-3">Perbandingan data permintaan aktual dan hasil prediksi Simple Moving Average (periode 3 bulan).</p>
+                                    <div class="h-64 sm:h-80 md:h-96">
+                                        <canvas id="smaChart" class="w-full h-full"></canvas>
+                                    </div>
+                                    <div class="mt-4 text-sm text-gray-600">
+                                        <p class="font-medium">Produk: <span class="font-bold">Semua Barang</span> | Periode SMA: <span class="font-bold">3 Bulan</span> | Prediksi: <span class="font-bold">1 Bulan Ke Depan</span></p>
+                                    </div>
+                                </div>
+                            </div>
+                            
+                            <div class="tab-pane hidden" id="prediksi-sma-content-pane">
+                                <h3 class="text-xl font-semibold mb-4 text-gray-800">Perhitungan Simple Moving Average (SMA)</h3>
+                                
+                                <div class="p-4 border border-indigo-200 rounded-lg mb-6 bg-indigo-50">
+                                    <div class="flex flex-wrap items-center mb-4 gap-3">
+                                        <select id="select-barang-prediksi" class="flex-grow md:w-1/4 px-4 py-2 border border-gray-300 rounded-lg focus:ring-primary-blue focus:border-primary-blue"></select>
+                                        <select id="select-periode-sma" class="flex-grow md:w-1/4 px-4 py-2 border border-gray-300 rounded-lg focus:ring-primary-blue focus:border-primary-blue">
+                                            <option value="3">Periode 3 Bulan</option>
+                                            <option value="4">Periode 4 Bulan</option>
+                                            <option value="5">Periode 5 Bulan</option>
+                                        </select>
+                                        <button class="flex-grow md:flex-none px-4 py-2 bg-primary-blue text-white font-semibold rounded-lg hover:bg-indigo-700 transition duration-150 shadow-md" onclick="calculateSMA()">
+                                            <i class="fas fa-calculator mr-2"></i> Hitung Prediksi & Rekomendasi
+                                        </button>
+                                    </div>
+                                    <div id="calculation-details" class="bg-white p-4 rounded-lg border">
+                                        <p class="text-gray-500">Pilih barang dan periode lalu klik Hitung untuk melihat detail perhitungan.</p>
+                                    </div>
+                                </div>
+    
+                                <div class="p-6 rounded-xl text-white shadow-xl" style="background: linear-gradient(90deg, #6A0DAD, #9C27B0);">
+                                    <h4 class="text-2xl font-bold mb-3">Prediksi Kebutuhan Stok Bulan Depan</h4>
+                                    <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center">
+                                        <div id="rekomendasi-teks" class="mb-4 sm:mb-0">
+                                            <p class="text-sm">Periode: <strong id="prediksi-periode">...</strong></p>
+                                            <p class="text-sm">Formula Perhitungan: <strong id="formula-text">...</strong></p>
+                                        </div>
+                                        <div class="text-right">
+                                            <p class="text-lg mb-0 opacity-80">Prediksi Kebutuhan Optimal:</p>
+                                            <h2 class="text-5xl font-extrabold" id="prediksi-kebutuhan">0 unit</h2>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div class="tab-pane hidden" id="data-stok-content-pane">
+                                <h3 class="text-xl font-semibold mb-4 text-gray-800">Daftar Stok Barang</h3>
+                                <div class="flex flex-col sm:flex-row justify-between items-center mb-4 gap-3">
+                                    <input type="text" class="flex-grow px-4 py-2 border border-gray-300 rounded-lg focus:ring-primary-blue focus:border-primary-blue" id="search-stok" placeholder="Cari barang, kategori, atau lokasi...">
+                                    <button class="w-full sm:w-auto px-4 py-2 bg-success-green text-white font-semibold rounded-lg hover:bg-green-700 transition duration-150 shadow-md" onclick="showAddDrugModal()">
+                                        <i class="fas fa-plus mr-2"></i> Tambah Barang
+                                    </button>
+                                </div>
+                                <div class="overflow-x-auto shadow-md rounded-xl">
+                                    <table class="min-w-full divide-y divide-gray-200">
+                                        <thead class="bg-gray-50">
+                                            <tr>
+                                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">No</th>
+                                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Nama Barang</th>
+                                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Kategori</th>
+                                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Stok Awal</th>
+                                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Terjual</th>
+                                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Stok Saat Ini</th>
+                                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Stok Minimal</th>
+                                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Status</th>
+                                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Aksi</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody class="bg-white divide-y divide-gray-200" id="stok-table-body">
+                                            </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        </div> </div>
+                    </div>
+            </div>
+            </div>
+    </div>
+
+
+    <div id="custom-modal" class="hidden fixed inset-0 bg-gray-600 bg-opacity-75 z-[3000] flex items-center justify-center p-4" aria-modal="true" role="dialog">
+        <div class="bg-white rounded-xl shadow-2xl w-full max-w-sm">
+            <div class="p-6">
+                <h3 id="modal-title" class="text-xl font-bold text-gray-900 mb-4">Modal Title</h3>
+                <p id="modal-body" class="text-gray-700 mb-6">Modal body content.</p>
+                <div class="flex justify-end space-x-3">
+                    <button id="modal-close-btn" class="px-4 py-2 text-sm font-medium text-gray-700 bg-gray-200 rounded-lg hover:bg-gray-300 transition duration-150">Tutup</button>
+                    <button id="modal-confirm-btn" class="px-4 py-2 text-sm font-medium text-white bg-primary-blue rounded-lg hover:bg-indigo-700 transition duration-150">Konfirmasi</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+</body>
+</html>
